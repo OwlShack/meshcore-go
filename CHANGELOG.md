@@ -12,7 +12,9 @@ tests, CI and tooling get no entry, however big the PR, and nothing lists what i
 `### Added`, `### Changed` and `### Fixed`, plus `### Upgrading` when users must change their
 code. `scripts/prepare-release.sh` renames the section for the release.
 
-## Unreleased
+## v1.11.0 - 2026-12-01
+
+Baseline `v1.10.0`. Apps can hold received floods past the firmware rxdelay bounds with `node.WithRxHold`, and a client call made from an `OnPush` handler no longer hangs.
 
 ### Added
 
