@@ -2502,9 +2502,11 @@ func TestOnPushUnsubscribe(t *testing.T) {
 	unsubA := c.OnPush(companion.PushAdvert, func(companion.Response) { a++ })
 	c.OnPush(companion.PushAdvert, func(companion.Response) { b++ })
 	mt.fireResponse(companion.Response{Code: companion.PushAdvert})
+	waitPushes(t, c)
 	unsubA()
 	unsubA()
 	mt.fireResponse(companion.Response{Code: companion.PushAdvert})
+	waitPushes(t, c)
 	if a != 1 || b != 2 {
 		t.Errorf("a=%d b=%d, want 1 2", a, b)
 	}
@@ -2713,6 +2715,7 @@ func TestFramesAfterSatisfiedWaiterReachPush(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("delivery blocked")
 	}
+	waitPushes(t, c)
 	mu.Lock()
 	defer mu.Unlock()
 	if pushed != 2 {
@@ -2908,5 +2911,73 @@ func TestSetAdvertNameCapsAt31Bytes(t *testing.T) {
 	defer mt.mu.Unlock()
 	if got, want := string(mt.sent[0][1:]), strings.Repeat("a", 30); got != want {
 		t.Errorf("name = %q, want %q", got, want)
+	}
+}
+
+func TestClientCallFromPushHandler(t *testing.T) {
+	mt := &mockTransport{}
+	c := New(mt)
+	inbound := make(chan companion.Response, 4)
+	go func() {
+		for r := range inbound {
+			mt.fireResponse(r)
+		}
+	}()
+	mt.onSend = func([]byte) { inbound <- companion.Response{Code: companion.RespOk, Data: companion.OkResponse{}} }
+
+	errs := make(chan error, 1)
+	c.OnPush(companion.PushMsgWaiting, func(companion.Response) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		errs <- c.SetDeviceTime(ctx, 1234)
+	})
+	inbound <- companion.Response{Code: companion.PushMsgWaiting, Data: companion.PushMsgWaitingResponse{}}
+	select {
+	case err := <-errs:
+		if err != nil {
+			t.Fatalf("SetDeviceTime from push handler: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("push handler never ran")
+	}
+}
+
+// waitPushes blocks until every queued push has been handled.
+func waitPushes(t *testing.T, c *Client) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		c.pushQMu.Lock()
+		idle := !c.pushRun
+		c.pushQMu.Unlock()
+		if idle {
+			return
+		}
+	}
+	t.Fatal("push handlers still running")
+}
+
+func TestPushQueueFullReportsDrop(t *testing.T) {
+	mt := &mockTransport{}
+	c := New(mt)
+	release := make(chan struct{})
+	defer close(release)
+	c.OnPush(companion.PushAdvert, func(companion.Response) { <-release })
+	errs := make(chan error, 1)
+	c.SetErrorHandler(func(err error) {
+		select {
+		case errs <- err:
+		default:
+		}
+	})
+	for range maxQueuedPushes + 2 {
+		mt.fireResponse(companion.Response{Code: companion.PushAdvert})
+	}
+	select {
+	case err := <-errs:
+		if !errors.Is(err, ErrPushQueueFull) {
+			t.Errorf("error = %v, want ErrPushQueueFull", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("dropped push was not reported")
 	}
 }
