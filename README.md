@@ -131,7 +131,10 @@ c := client.New(t)
 
 ### Push handlers
 
-`OnPush` returns an unsubscribe function.
+`OnPush` returns an unsubscribe function. Handlers run one at a time in arrival order, on a goroutine of
+their own, so a handler can call client methods. A slow handler delays later pushes but not replies,
+and a handler that waits for another push never gets it. Once 4096 pushes are waiting, more are
+dropped and reported to the error handler as `client.ErrPushQueueFull`.
 
 ```go
 stop := c.OnPush(companion.PushSendConfirmed, func(resp companion.Response) {

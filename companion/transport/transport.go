@@ -201,7 +201,7 @@ func (t *baseTransport) SetReconnectHandler(h func()) {
 	t.mu.Unlock()
 }
 
-// Flush blocks until all currently enqueued responses have been dispatched; intended for testing.
+// Flush blocks until all currently enqueued responses have been handed to the response handler, which may still run push handlers later; intended for testing.
 func (t *baseTransport) Flush() {
 	done := make(chan struct{})
 	select {

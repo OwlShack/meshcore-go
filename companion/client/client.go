@@ -31,6 +31,9 @@ type Client struct {
 	self    *[6]byte
 	pushMu  sync.RWMutex
 	pushMap map[byte][]*pushEntry
+	pushQMu sync.Mutex
+	pushQ   []companion.Response
+	pushRun bool
 	errMu   sync.RWMutex
 	errH    func(error)
 }
@@ -59,7 +62,7 @@ func (c *Client) SetErrorHandler(h func(error)) {
 	c.errMu.Unlock()
 }
 
-// OnPush registers a handler for a push code; the returned func removes it.
+// OnPush registers a handler for a push code, run in arrival order off the transport goroutine; the returned func removes it.
 func (c *Client) OnPush(code byte, h PushHandler) (unsubscribe func()) {
 	entry := &pushEntry{h: h}
 	c.pushMu.Lock()
@@ -106,12 +109,44 @@ func (c *Client) onResponse(resp companion.Response) {
 		}
 	}
 
-	c.pushMu.RLock()
-	handlers := c.pushMap[resp.Code]
-	c.pushMu.RUnlock()
+	c.pushQMu.Lock()
+	if len(c.pushQ) >= maxQueuedPushes {
+		c.pushQMu.Unlock()
+		c.onError(fmt.Errorf("%w: dropped push 0x%02x", ErrPushQueueFull, resp.Code))
+		return
+	}
+	c.pushQ = append(c.pushQ, resp)
+	start := !c.pushRun
+	c.pushRun = true
+	c.pushQMu.Unlock()
+	if start {
+		go c.runPushes()
+	}
+}
 
-	for _, e := range handlers {
-		e.h(resp)
+// maxQueuedPushes bounds the pushes waiting on a stuck handler.
+const maxQueuedPushes = 4096
+
+// runPushes calls push handlers in arrival order off the transport's goroutine, so a handler may call client methods.
+func (c *Client) runPushes() {
+	for {
+		c.pushQMu.Lock()
+		if len(c.pushQ) == 0 {
+			c.pushRun = false
+			c.pushQMu.Unlock()
+			return
+		}
+		resp := c.pushQ[0]
+		c.pushQ[0] = companion.Response{}
+		c.pushQ = c.pushQ[1:]
+		c.pushQMu.Unlock()
+
+		c.pushMu.RLock()
+		handlers := c.pushMap[resp.Code]
+		c.pushMu.RUnlock()
+		for _, e := range handlers {
+			e.h(resp)
+		}
 	}
 }
 
@@ -1022,6 +1057,9 @@ func (c *Client) SendPacket(ctx context.Context, priority uint8, packet *meshcor
 }
 
 // ErrDisabled is returned when the device answers RespDisabled.
+// ErrPushQueueFull goes to the error handler when a push is dropped because handlers have fallen behind.
+var ErrPushQueueFull = errors.New("companion: push queue full")
+
 var ErrDisabled = errors.New("companion: command disabled in device firmware")
 
 // ErrInvalidPrivateKey is returned by ImportPrivateKey for a key that fails meshcore.ValidatePrivateKey.

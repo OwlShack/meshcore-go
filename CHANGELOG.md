@@ -12,6 +12,33 @@ tests, CI and tooling get no entry, however big the PR, and nothing lists what i
 `### Added`, `### Changed` and `### Fixed`, plus `### Upgrading` when users must change their
 code. `scripts/prepare-release.sh` renames the section for the release.
 
+## v1.11.0 - 2026-12-01
+
+Baseline `v1.10.0`. Apps can hold received floods past the firmware rxdelay bounds with `node.WithRxHold`, and a client call made from an `OnPush` handler no longer hangs.
+
+### Added
+
+- **`node.WithRxHold` holds a received flood for as long as the app asks**, after the firmware
+  rxdelay from `WithRxDelay` (floored at 50 ms, capped at 32 s). The hold is added on top with no
+  floor or cap, so a 20 ms hold on a fast radio or a 5 minute hold on SF12 is kept as given. It
+  takes the same `RxDelayFunc` arguments. A hold longer than the dedup cache remembers can let a
+  duplicate through.
+
+### Changed
+
+- **`client.OnPush` handlers run on their own goroutine**, one at a time in arrival order, after the
+  transport hands the push over. Code that expected a handler to have run by the time the transport
+  delivered a push, or before `Client.Close` returns, must now wait for the handler itself.
+  Handlers are looked up when the push runs, so a push still queued when `unsubscribe` is called is
+  not delivered to that handler. If handlers fall 4096 pushes behind, further pushes are dropped and
+  reported to the error handler as `client.ErrPushQueueFull`.
+
+### Fixed
+
+- **A client call made inside an `OnPush` handler now returns** instead of hanging or timing out
+  (#44). Calling `SendRawPacket`, `GetWaitingMessages` and similar from a handler, as the README
+  example does, works without wrapping it in `go func()`.
+
 ## v1.10.0 - 2026-10-21
 
 Baseline `v1.9.0`. Synced to MeshCore firmware v1.18.0: relayed direct ACKs now wait the relay

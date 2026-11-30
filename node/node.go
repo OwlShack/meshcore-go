@@ -87,6 +87,7 @@ type Node struct {
 	floodDelay  RelayDelayFunc
 	directDelay RelayDelayFunc
 	rxDelay     RxDelayFunc
+	rxHold      RxDelayFunc
 	inbound     chan *meshcore.Packet
 	extraAcks   func() uint8
 
@@ -135,6 +136,7 @@ type nodeConfig struct {
 	floodDelay       RelayDelayFunc
 	directDelay      RelayDelayFunc
 	rxDelay          RxDelayFunc
+	rxHold           RxDelayFunc
 	extraAcks        func() uint8
 }
 
@@ -315,6 +317,14 @@ func WithRxDelay(f RxDelayFunc) Option {
 	}
 }
 
+// WithRxHold adds an app hold to a received flood after the WithRxDelay bounds are applied;
+// it is not floored or capped, so a hold longer than the dedup cache remembers can let a duplicate through.
+func WithRxHold(f RxDelayFunc) Option {
+	return func(c *nodeConfig) {
+		c.rxHold = f
+	}
+}
+
 // WithExtraAckTransmitCount sets how many multipart copies of a relayed direct ACK
 // precede the plain one; unset, only the plain ACK is relayed.
 func WithExtraAckTransmitCount(f func() uint8) Option {
@@ -369,6 +379,7 @@ func New(identity meshcore.LocalIdentity, radio Radio, opts ...Option) *Node {
 		floodDelay:       cfg.floodDelay,
 		directDelay:      cfg.directDelay,
 		rxDelay:          cfg.rxDelay,
+		rxHold:           cfg.rxHold,
 		extraAcks:        cfg.extraAcks,
 		allowForward:     cfg.allowForward,
 		allowPacket:      cfg.allowPacket,
@@ -421,7 +432,7 @@ func New(identity meshcore.LocalIdentity, radio Radio, opts ...Option) *Node {
 	}
 	n.router.directDelay = func(p *meshcore.Packet) time.Duration { return n.directDelay(p, n.estAirtime(relayLen(p))) }
 
-	if n.rxDelay != nil {
+	if n.rxDelay != nil || n.rxHold != nil {
 		n.inbound = make(chan *meshcore.Packet, inboundQueueSize)
 		go n.runInbound()
 	}
