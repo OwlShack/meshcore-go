@@ -15,7 +15,7 @@ const (
 	inboundQueueSize = 64
 )
 
-// onData runs inline on the radio's read goroutine unless a receive delay is set,
+// onData runs inline on the radio's read goroutine unless a receive delay or hold is set,
 // which routes every packet through the inbound goroutine to preserve arrival order.
 func (n *Node) onData(pkt *meshcore.Packet) {
 	n.router.stats.rxAirtimeMs.Add(uint64(n.estAirtime(rawLen(pkt))))
@@ -47,14 +47,26 @@ func (n *Node) inboundDelay(pkt *meshcore.Packet) time.Duration {
 	if err != nil {
 		return 0
 	}
-	d := n.rxDelay(pkt, len(data), n.estAirtime(len(data)))
-	if d < minRxDelay {
-		return 0
+	air := n.estAirtime(len(data))
+	var d time.Duration
+	if n.rxDelay != nil {
+		if d = n.rxDelay(pkt, len(data), air); d < minRxDelay {
+			d = 0
+		}
+		d = min(d, maxRxDelay)
 	}
-	return min(d, maxRxDelay)
+	if n.rxHold != nil {
+		d += max(n.rxHold(pkt, len(data), air), 0)
+	}
+	return d
 }
 
 func (n *Node) queueInbound(pkt *meshcore.Packet) {
+	select {
+	case <-n.done:
+		return
+	default:
+	}
 	select {
 	case n.inbound <- pkt:
 	default:

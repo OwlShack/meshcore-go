@@ -528,3 +528,54 @@ func TestNode_FloodFilterHandler(t *testing.T) {
 		t.Fatal("filtered flood was recorded as seen")
 	}
 }
+
+func TestNode_RxHoldSkipsRxDelayBounds(t *testing.T) {
+	fixed := func(d time.Duration) RxDelayFunc {
+		return func(*meshcore.Packet, int, uint32) time.Duration { return d }
+	}
+	tests := []struct {
+		name        string
+		delay, hold RxDelayFunc
+		want        time.Duration
+	}{
+		{"short hold kept", nil, fixed(20 * time.Millisecond), 20 * time.Millisecond},
+		{"long hold not capped", nil, fixed(time.Minute), time.Minute},
+		{"short delay still floored", fixed(10 * time.Millisecond), fixed(20 * time.Millisecond), 20 * time.Millisecond},
+		{"long delay still capped", fixed(time.Minute), fixed(time.Second), maxRxDelay + time.Second},
+		{"negative hold ignored", fixed(time.Second), fixed(-time.Hour), time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			n := New(seedIdentity(1), &mockRadio{}, WithRxDelay(tt.delay), WithRxHold(tt.hold))
+			defer n.Stop()
+			pkt, err := meshcore.PacketFromBytes(makeFloodPacket(meshcore.PayloadTypeTxtMsg, []byte{0x01, 0, 0, 0, 0}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := n.inboundDelay(pkt); got != tt.want {
+				t.Errorf("inboundDelay = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNode_RxHoldAloneHoldsFlood(t *testing.T) {
+	radio := &mockRadio{}
+	n := New(seedIdentity(1), radio,
+		WithRxHold(func(*meshcore.Packet, int, uint32) time.Duration { return 30 * time.Millisecond }))
+	defer n.Stop()
+
+	got := make(chan struct{}, 1)
+	n.OnPacket(meshcore.PayloadTypeTxtMsg, func(*meshcore.Packet) { got <- struct{}{} })
+	radio.inject(makeFloodPacket(meshcore.PayloadTypeTxtMsg, []byte{0x01, 0, 0, 0, 0}))
+	select {
+	case <-got:
+		t.Fatal("packet dispatched before the rx hold elapsed")
+	case <-time.After(10 * time.Millisecond):
+	}
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("packet never dispatched after the rx hold")
+	}
+}
