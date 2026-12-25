@@ -76,6 +76,6 @@ type RadioStats struct {
 	PacketsRecvErrors uint64
 	// PacketsCRCErrors is packets discarded for a CRC or header error.
 	PacketsCRCErrors uint64
-	// PacketsDropped is packets read out but discarded by a slow consumer.
+	// PacketsDropped is the oldest queued packets evicted to make room for a new one when the consumer falls behind.
 	PacketsDropped uint64
 }
