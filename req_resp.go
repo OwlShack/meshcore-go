@@ -509,11 +509,19 @@ type LPPDataValue struct {
 	Value   float64
 }
 
+// minDeltaType is the encoding of a min delta's value: a GPS delta is a distance in metres, zero-padded to the GPS size.
+func minDeltaType(t byte) byte {
+	if t == LPPGPS {
+		return LPPDistance
+	}
+	return t
+}
+
 // SubscribeRequest is a SUBSCRIBE request for telemetry pushes.
 type SubscribeRequest struct {
 	PushTag     uint32 // tag the sensor puts on each push
 	TimeoutSecs uint16
-	MinDeltas   []LPPDataValue // the change on each channel that triggers a push
+	MinDeltas   []LPPDataValue // the change on each channel that triggers a push; metres moved for LPPGPS
 }
 
 const minDeltasMin, minDeltasMax = 3, 14
@@ -522,7 +530,10 @@ const minDeltasMin, minDeltasMax = 3, 14
 func BuildSubscribeRequest(r SubscribeRequest) ([]byte, error) {
 	var deltas []byte
 	for _, d := range r.MinDeltas {
-		deltas = appendLPPData(append(deltas, d.Channel, d.Type), d.Type, d.Value)
+		size, _, _ := lppDataInfo(d.Type)
+		end := len(deltas) + 2 + size
+		deltas = appendLPPData(append(deltas, d.Channel, d.Type), minDeltaType(d.Type), d.Value)
+		deltas = append(deltas, make([]byte, end-len(deltas))...)
 	}
 	if len(deltas) < minDeltasMin || len(deltas) > minDeltasMax {
 		return nil, fmt.Errorf("meshcore: min deltas encode to %d bytes; sensors accept %d to %d", len(deltas), minDeltasMin, minDeltasMax)
@@ -551,7 +562,9 @@ func ParseSubscribeRequest(data []byte) (SubscribeRequest, error) {
 		if len(d) < 2+size {
 			return SubscribeRequest{}, fmt.Errorf("%w: min delta type %d needs %d bytes, have %d", ErrTooShort, d[1], 2+size, len(d))
 		}
-		r.MinDeltas = append(r.MinDeltas, LPPDataValue{Channel: d[0], Type: d[1], Value: lppDataValue(d[2:2+size], d[1])})
+		vt := minDeltaType(d[1])
+		vsize, _, _ := lppDataInfo(vt)
+		r.MinDeltas = append(r.MinDeltas, LPPDataValue{Channel: d[0], Type: d[1], Value: lppDataValue(d[2:2+vsize], vt)})
 		d = d[2+size:]
 	}
 	return r, nil

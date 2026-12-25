@@ -37,12 +37,12 @@ const extraAckSpacing = 300 * time.Millisecond
 func (r *router) route(pkt *meshcore.Packet) RouteAction {
 	switch {
 	case pkt.IsRouteFlood():
-		r.stats.floodReceived.Add(1)
+		r.stats.received(&r.stats.floodReceived, pkt)
 		if r.node.filterFlood(pkt) {
 			return RouteActionDrop
 		}
 	case pkt.IsRouteDirect():
-		r.stats.directReceived.Add(1)
+		r.stats.received(&r.stats.directReceived, pkt)
 		if pkt.PayloadType() == meshcore.PayloadTypeTrace {
 			return r.routeTrace(pkt)
 		}

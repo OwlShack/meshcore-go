@@ -875,6 +875,9 @@ func (n *Node) sendTextAttempt(a TextAttempt, timeout time.Duration, onResult fu
 		return TextSent{}, err
 	}
 	plaintext := meshcore.BuildTextPlaintextWithAttempt(time.Unix(int64(a.Timestamp), 0), a.Flags, a.Text, attempt)
+	if !meshcore.ValidTextPlaintext(plaintext) {
+		return TextSent{}, meshcore.ErrInvalidText
+	}
 	msg, err := meshcore.NewTextMessage(self, a.Peer, plaintext, secret)
 	if err != nil {
 		return TextSent{}, err

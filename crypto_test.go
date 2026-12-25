@@ -686,3 +686,9 @@ func TestConstructorsRefuseOversizedPlaintext(t *testing.T) {
 		})
 	}
 }
+
+func TestSharedSecret_RefusesAnAllZeroKey(t *testing.T) {
+	if s, err := DeriveSharedSecret(bytes.Repeat([]byte{7}, 32), make([]byte, 32)); err == nil {
+		t.Fatalf("all-zero public key gave secret %x, want an error", s)
+	}
+}

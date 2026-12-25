@@ -2,6 +2,7 @@ package meshcore
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -81,7 +82,59 @@ type TextPlaintext struct {
 	Text      []byte
 }
 
-// ParseTextPlaintext decodes a decrypted TXT_MSG payload.
+// ErrInvalidText reports text that MeshCore nodes drop without an ACK; see ValidTextPlaintext.
+var ErrInvalidText = errors.New("meshcore: text has control characters, bad UTF-8 or non-zero padding")
+
+// ValidTextPlaintext reports whether MeshCore nodes accept a decrypted TXT_MSG payload: UTF-8 with no control characters
+// but tab, CR and LF, then only zero padding and an optional extended attempt byte.
+func ValidTextPlaintext(plaintext []byte) bool {
+	start := textStart(plaintext)
+	if len(plaintext) < start {
+		return false
+	}
+	text := plaintext[start:]
+	end := len(cString(text))
+	return validText(text[:end]) && validTextPadding(text[end:])
+}
+
+// validText is the firmware's check, which unlike utf8.Valid lets overlong forms and surrogates through.
+func validText(b []byte) bool {
+	for len(b) > 0 {
+		n := 0
+		switch c := b[0]; {
+		case c == '\t', c == '\n', c == '\r', c >= 0x20 && c <= 0x7F:
+			n = 1
+		case c >= 0xC2 && c <= 0xDF:
+			n = 2
+		case c >= 0xE0 && c <= 0xEF:
+			n = 3
+		case c >= 0xF0 && c <= 0xF4:
+			n = 4
+		}
+		if n == 0 || n > len(b) {
+			return false
+		}
+		for _, c := range b[1:n] {
+			if c&0xC0 != 0x80 {
+				return false
+			}
+		}
+		b = b[n:]
+	}
+	return true
+}
+
+// validTextPadding checks what follows the text, starting at its NUL.
+func validTextPadding(b []byte) bool {
+	for i, c := range b {
+		if c != 0 && (i != 1 || c < 4 || c == 0xFF) {
+			return false
+		}
+	}
+	return true
+}
+
+// ParseTextPlaintext decodes a decrypted TXT_MSG payload, returning ErrInvalidText for text MeshCore nodes drop.
 func ParseTextPlaintext(data []byte) (TextPlaintext, error) {
 	if len(data) < 5 {
 		return TextPlaintext{}, fmt.Errorf("%w: text message needs 5 bytes, have %d", ErrTooShort, len(data))
@@ -90,6 +143,9 @@ func ParseTextPlaintext(data []byte) (TextPlaintext, error) {
 	start := textStart(data)
 	if len(data) < start {
 		return TextPlaintext{}, fmt.Errorf("%w: signed text needs %d bytes, have %d", ErrTooShort, start, len(data))
+	}
+	if !ValidTextPlaintext(data) {
+		return TextPlaintext{}, ErrInvalidText
 	}
 	if start > 5 {
 		m.Author = data[5:start]

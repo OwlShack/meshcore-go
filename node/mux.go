@@ -31,6 +31,8 @@ type MuxRadio interface {
 
 type virtualRadio struct {
 	mux       *RadioMux
+	siblings  bool       // set before the radio is attached
+	deliverMu sync.Mutex // keeps sibling and received packets from reaching a radio at once; used only when siblings is set
 	filter    PacketFilter
 	dataH     func(*meshcore.Packet)
 	rawDataH  func([]byte, float32, int8, bool)
@@ -52,7 +54,7 @@ func (v *virtualRadio) Enqueue(data []byte, priority uint8, delay time.Duration)
 	for _, h := range handlers {
 		h(data)
 	}
-	return v.mux.enqueue(data, priority, delay)
+	return v.mux.enqueue(v, data, priority, delay)
 }
 
 // EstAirtime returns the mux's airtime estimate, or 0 when it has none.
@@ -107,6 +109,10 @@ func (v *virtualRadio) wants(pkt *meshcore.Packet) bool {
 }
 
 func (v *virtualRadio) deliver(pkt *meshcore.Packet, raw []byte, snr float32, rssi int8, hasSignalInfo bool) {
+	if v.siblings {
+		v.deliverMu.Lock()
+		defer v.deliverMu.Unlock()
+	}
 	v.mu.RLock()
 	h := v.dataH
 	rh := v.rawDataH
@@ -116,6 +122,18 @@ func (v *virtualRadio) deliver(pkt *meshcore.Packet, raw []byte, snr float32, rs
 	}
 	if rh != nil {
 		rh(raw, snr, rssi, hasSignalInfo)
+	}
+}
+
+// deliverLocal hands the radio a sibling's packet; it was not received, so the raw handler does not see it.
+func (v *virtualRadio) deliverLocal(pkt *meshcore.Packet) {
+	v.deliverMu.Lock()
+	defer v.deliverMu.Unlock()
+	v.mu.RLock()
+	h := v.dataH
+	v.mu.RUnlock()
+	if h != nil {
+		h(pkt)
 	}
 }
 
@@ -133,7 +151,18 @@ type RadioMux struct {
 	tx       *txEngine
 	done     chan struct{}
 	stopOnce sync.Once
+
+	siblingOnce sync.Once
+	siblingQ    chan sentPacket
 }
+
+// sentPacket is a transmitted packet waiting to be handed to its sender's siblings.
+type sentPacket struct {
+	from *virtualRadio
+	data []byte
+}
+
+const siblingQueueSize = 64
 
 type muxConfig struct {
 	log              *slog.Logger
@@ -221,17 +250,19 @@ func NewRadioMux(modem Modem, opts ...MuxOption) *RadioMux {
 		log:   cfg.log,
 		errH:  cfg.errH,
 		done:  make(chan struct{}),
+
+		siblingQ: make(chan sentPacket, siblingQueueSize),
 	}
 	m.tx = newTxEngine(modem.SendData, m.done, cfg.txOpts...)
 	modem.SetDataHandler(m.onData)
 	return m
 }
 
-func (m *RadioMux) enqueue(data []byte, priority uint8, delay time.Duration) bool {
+func (m *RadioMux) enqueue(from *virtualRadio, data []byte, priority uint8, delay time.Duration) bool {
 	if pkt, err := meshcore.PacketFromBytes(data); err == nil {
 		m.sent.MarkSeen(pkt)
 	}
-	return m.tx.enqueue(data, priority, delay)
+	return m.tx.enqueueNotify(data, priority, delay, func() { m.notifySiblings(from, data) })
 }
 
 // SetAirtimeFactor changes the TX airtime budget factor of a running mux.
@@ -258,14 +289,85 @@ func (m *RadioMux) Stop() {
 	})
 }
 
-func (m *RadioMux) NewRadio() MuxRadio {
+// RadioOption configures one virtual radio.
+type RadioOption func(*virtualRadio)
+
+// WithSiblingPackets also gives this radio the packets the mux's other radios transmit, which the modem cannot hear itself.
+// Each arrives once the modem has sent it, as a copy marked local and do-not-retransmit with no signal info; the raw data
+// handler does not see it. A repeater among the siblings therefore never relays a direct packet that names it as first hop.
+func WithSiblingPackets() RadioOption {
+	return func(v *virtualRadio) { v.siblings = true }
+}
+
+func (m *RadioMux) NewRadio(opts ...RadioOption) MuxRadio {
 	v := &virtualRadio{
 		mux: m,
+	}
+	for _, opt := range opts {
+		opt(v)
+	}
+	if v.siblings {
+		m.siblingOnce.Do(func() { go m.siblingLoop() })
 	}
 	m.mu.Lock()
 	m.radios = append(m.radios, v)
 	m.mu.Unlock()
 	return v
+}
+
+// siblingRadios returns the radios that want packets sent by from.
+func (m *RadioMux) siblingRadios(from *virtualRadio) []*virtualRadio {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []*virtualRadio
+	for _, v := range m.radios {
+		if v.siblings && v != from {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// notifySiblings runs on the TX goroutine, so it must not block on a handler.
+func (m *RadioMux) notifySiblings(from *virtualRadio, data []byte) {
+	if len(m.siblingRadios(from)) == 0 {
+		return
+	}
+	select {
+	case m.siblingQ <- sentPacket{from, data}:
+	default:
+		m.log.Warn("sibling queue full, dropping local copy", "data_len", len(data))
+	}
+}
+
+func (m *RadioMux) siblingLoop() {
+	for {
+		select {
+		case <-m.done:
+			return
+		case s := <-m.siblingQ:
+			m.deliverSiblings(s)
+		}
+	}
+}
+
+func (m *RadioMux) deliverSiblings(s sentPacket) {
+	pkt, err := meshcore.PacketFromBytes(s.data)
+	if err != nil {
+		return
+	}
+	pkt.MarkLocal()
+	pkt.MarkDoNotRetransmit()
+	for _, v := range m.siblingRadios(s.from) {
+		select {
+		case <-m.done:
+			return
+		default:
+		}
+		if v.wants(pkt) {
+			v.deliverLocal(pkt.Clone())
+		}
+	}
 }
 
 func (m *RadioMux) remove(v *virtualRadio) {
