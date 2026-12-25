@@ -428,7 +428,7 @@ func (d *SX127x) transmit(payload []byte, timeout time.Duration) error {
 // expect one. MeshCore drops these, so delivering one would hand the mesh
 // layer a payload no node has integrity-checked. Holds d.mu.
 func (d *SX127x) headerSaysNoCRC() bool {
-	if !d.crcOn {
+	if !d.crcOn || d.implicitHeader {
 		return false
 	}
 	hop, err := d.readReg(regHopChannel)
@@ -512,7 +512,7 @@ func (d *SX127x) enqueue(pkt Packet) {
 	}
 	select {
 	case d.packets <- pkt:
-	default:
+	default: // unreachable while enqueue is the only sender and holds d.mu
 		d.dropped.Add(1)
 	}
 }
@@ -616,7 +616,7 @@ func (d *SX127x) Receive(timeout time.Duration) (*Packet, error) {
 	}
 	_ = d.setMode(modeStandby)
 
-	if flags&lrIrqPayloadCrcErr != 0 {
+	if flags&lrIrqPayloadCrcErr != 0 || d.headerSaysNoCRC() {
 		_ = d.writeReg(regIrqFlags, lrIrqAll)
 		return nil, fmt.Errorf("sx127x: receive: %w", ErrCRC)
 	}

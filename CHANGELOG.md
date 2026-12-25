@@ -12,6 +12,39 @@ tests, CI and tooling get no entry, however big the PR, and nothing lists what i
 `### Added`, `### Changed` and `### Fixed`, plus `### Upgrading` when users must change their
 code. `scripts/prepare-release.sh` renames the section for the release.
 
+## v1.12.0 - 2026-12-25
+
+Baseline `v1.11.0`. Synced to MeshCore firmware v1.19.0: KISS modem gain and AGC settings, text checks that match the firmware, and nodes on one radio that can hear each other.
+
+### Added
+
+- **KISS modems on firmware v1.19.0 can have their gain and AGC reset set from the host.**
+  `KissModem.Capabilities` reports what the board offers, and none on older firmware.
+  `SetAGCResetInterval`, `SetFEMState` and `SetRxBoostedGain` return the state in effect, each with a
+  getter. The modem forgets them on reboot, so send them after every connect.
+- **Refused KISS requests can be told apart** with `errors.Is` and `hardware.ErrHwUnsupported`,
+  `ErrHwTxBusy` and `ErrHwUnknownCommand`.
+- **Nodes sharing a `RadioMux` can hear each other** with `mux.NewRadio(node.WithSiblingPackets())`.
+  The radio then also gets what the mux's other radios transmit, once it has been sent. Those
+  packets report `Packet.IsLocal`, are never relayed, and are not counted as received. Off by default.
+- **`meshcore.ValidTextPlaintext`** reports whether MeshCore nodes accept a decrypted text payload.
+
+### Changed
+
+- **Text that firmware v1.19.0 drops is now refused**: control characters other than tab, CR and LF,
+  broken UTF-8, and non-zero padding. `ParseTextPlaintext` returns `ErrInvalidText`, and you should
+  not ACK such a message. `SendTextMessage`, `SendTextMessageScoped` and `SendTextAttempt` return it
+  instead of sending.
+- **A flood with transport code 0 is no longer relayed when the wildcard region denies floods.**
+  `RegionMap.FindFloodMatch` returns nil for it and `ReplyScope` gives the default region.
+- **A GPS min delta in a `SubscribeRequest` is a distance in metres**, as v1.19.0 sensors read it.
+
+### Fixed
+
+- **SX126x and SX127x radios drop packets whose LoRa header says they carry no CRC**, since nothing
+  checked the payload. They count in `PacketsCRCErrors`. The SX127x did this only in continuous
+  receive, and also applied it in implicit-header mode, where there is no header to read it from.
+
 ## v1.11.0 - 2026-12-01
 
 Baseline `v1.10.0`. Apps can hold received floods past the firmware rxdelay bounds with `node.WithRxHold`, and a client call made from an `OnPush` handler no longer hangs.

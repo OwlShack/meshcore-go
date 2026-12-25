@@ -1,6 +1,10 @@
 package node
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	meshcore "github.com/OwlShack/meshcore-go"
+)
 
 // RouteStats is a snapshot of a node's routing counters.
 type RouteStats struct {
@@ -23,6 +27,13 @@ type routeCounters struct {
 	directRelays     atomic.Uint64
 	delivered        atomic.Uint64
 	rxAirtimeMs      atomic.Uint64
+}
+
+// received counts pkt on c unless it never went over the air to us.
+func (*routeCounters) received(c *atomic.Uint64, pkt *meshcore.Packet) {
+	if !pkt.IsLocal() {
+		c.Add(1)
+	}
 }
 
 // RouteStats returns a snapshot of this node's routing counters.

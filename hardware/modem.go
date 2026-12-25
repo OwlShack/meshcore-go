@@ -397,6 +397,8 @@ type hwWait struct {
 	want byte
 	pos  uint64
 	ch   chan hwReply
+	// deferrable is a command the firmware can hold behind a transmission or answer with TX_BUSY.
+	deferrable bool
 }
 
 // Request sends a hardware command and waits for its reply, which the firmware
@@ -423,7 +425,7 @@ func (m *KissModem) requestFor(ctx context.Context, cmd byte, payload []byte, wa
 	m.hwReqMu.Lock()
 	defer m.hwReqMu.Unlock()
 
-	w := &hwWait{want: want, ch: make(chan hwReply, 1)}
+	w := &hwWait{want: want, ch: make(chan hwReply, 1), deferrable: hwDeferrable(cmd)}
 	defer func() {
 		m.hwWaitMu.Lock()
 		m.hwWaiter = nil
@@ -437,6 +439,11 @@ func (m *KissModem) requestFor(ctx context.Context, cmd byte, payload []byte, wa
 	case reply := <-w.ch:
 		return reply.data, reply.err
 	case <-ctx.Done():
+		if w.deferrable {
+			m.hwWaitMu.Lock()
+			m.hwStale = true
+			m.hwWaitMu.Unlock()
+		}
 		return nil, ctx.Err()
 	case <-dead:
 		return nil, ErrDisconnected
@@ -460,6 +467,10 @@ func (m *KissModem) completeHwRequest(subCmd byte, data []byte) {
 	defer m.hwWaitMu.Unlock()
 	if subCmd == HW_RESP_ERROR && code == HW_ERR_TX_BUSY {
 		m.hwStale = true
+		if w := m.hwWaiter; w != nil && w.deferrable {
+			m.hwAnswered = w.pos + 1
+			w.answer(hwReply{err: fmt.Errorf("%w: %w", ErrHwRequestFailed, ErrHwTxBusy)})
+		}
 		return
 	}
 	pos := m.hwAnswered
@@ -470,7 +481,7 @@ func (m *KissModem) completeHwRequest(subCmd byte, data []byte) {
 	if w == nil {
 		return
 	}
-	at := pos == w.pos || m.hwStale && w.pos == m.hwSent-1
+	at := pos == w.pos || m.hwStale && w.pos == m.hwSent-1 || w.deferrable && code == HW_ERR_UNSUPPORTED
 	var r hwReply
 	switch {
 	case subCmd == w.want && (subCmd != HW_RESP_OK || at):
@@ -482,6 +493,14 @@ func (m *KissModem) completeHwRequest(subCmd byte, data []byte) {
 	}
 	m.hwAnswered = w.pos + 1
 	m.hwStale = false
+	w.answer(r)
+}
+
+func hwDeferrable(cmd byte) bool {
+	return cmd == HW_CMD_SET_FEM_STATE || cmd == HW_CMD_GET_FEM_STATE || cmd == HW_CMD_SET_RX_BOOSTED_GAIN
+}
+
+func (w *hwWait) answer(r hwReply) {
 	select {
 	case w.ch <- r:
 	default:
