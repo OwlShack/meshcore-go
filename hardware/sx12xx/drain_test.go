@@ -16,6 +16,8 @@ var errSPIFailed = errors.New("spi failed")
 type fakeChip struct {
 	irq     uint16
 	payload []byte
+	// noCRC makes received headers announce no CRC.
+	noCRC   bool
 	cleared []uint16
 	reads   int
 	// steadyRx re-raises RxDone after every clear: packets arriving back to back.
@@ -57,6 +59,10 @@ func (c *fakeChip) Tx(w, r []byte) error {
 		}
 	case opReadRegister:
 		switch uint16(w[1])<<8 | uint16(w[2]) {
+		case regRxHeaderCRC:
+			if !c.noCRC {
+				r[4] = 0x10
+			}
 		case regRxGain:
 			r[4] = c.rxGain
 		case regFEMRxPatch:
@@ -521,5 +527,61 @@ func TestResetAGCLeavesDeviceErrorsClean(t *testing.T) {
 	}
 	if errs != 0 {
 		t.Errorf("device errors = %#04x after ResetAGC, want clean", errs)
+	}
+}
+
+func TestSX126xDropsAPacketWhoseHeaderHasNoCRC(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		noCRC, crcOn, expl bool
+		want               int
+	}{
+		{"header has a CRC", false, true, true, 1},
+		{"header has none", true, true, true, 0},
+		{"CRC off here too", true, false, true, 1},
+		{"implicit header", true, true, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chip := &fakeChip{irq: IRQRxDone, payload: []byte{1, 2, 3}, noCRC: tc.noCRC}
+			d := newTestSX126x(chip, 4)
+			d.crcOn, d.explicitHeader = tc.crcOn, tc.expl
+			d.drainPending()
+			if len(d.packets) != tc.want {
+				t.Errorf("delivered %d packets, want %d", len(d.packets), tc.want)
+			}
+			if got := d.Stats().PacketsCRCErrors; got != uint64(1-tc.want) {
+				t.Errorf("PacketsCRCErrors = %d, want %d", got, 1-tc.want)
+			}
+		})
+	}
+}
+
+func TestSX126xReceiveContinuousDropsAPacketWhoseHeaderHasNoCRC(t *testing.T) {
+	chip := &fakeChip{payload: []byte{1, 2, 3}, noCRC: true, steadyRx: true}
+	d := newTestSX126x(chip, 4)
+	d.stop = nil
+	packets, err := d.ReceiveContinuous()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for d.Stats().PacketsCRCErrors == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if err := d.Halt(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(packets); n != 0 || d.Stats().PacketsCRCErrors == 0 {
+		t.Errorf("delivered %d packets with %d CRC errors, want 0 and some", n, d.Stats().PacketsCRCErrors)
+	}
+}
+
+func TestSX126xReceiveRefusesAPacketWhoseHeaderHasNoCRC(t *testing.T) {
+	for _, noCRC := range []bool{false, true} {
+		d := newTestSX126x(&fakeChip{payload: []byte{1, 2, 3}, noCRC: noCRC, steadyRx: true}, 4)
+		d.stop, d.recvArmed = nil, false
+		if _, err := d.Receive(time.Second); errors.Is(err, ErrCRC) != noCRC {
+			t.Errorf("noCRC=%v: Receive err = %v", noCRC, err)
+		}
 	}
 }

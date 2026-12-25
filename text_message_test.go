@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -398,5 +399,57 @@ func TestNewTextMessage(t *testing.T) {
 	back, err := TextMessageFromBytes(wire)
 	if err != nil || back.MAC != tm.MAC || !bytes.Equal(back.EncryptedPayload, tm.EncryptedPayload) {
 		t.Fatalf("FromBytes(ToBytes()) = %+v err %v", back, err)
+	}
+}
+
+func TestValidTextPlaintext(t *testing.T) {
+	plain := func(s string) []byte { return append([]byte{1, 2, 3, 4, 0}, s...) }
+	signed := func(s string) []byte { return append([]byte{1, 2, 3, 4, TxtTypeSignedPlain << 2}, s...) }
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{"ascii", plain("hi there~"), true},
+		{"tab cr lf", plain("a\tb\r\nc"), true},
+		{"delete is allowed", plain("a\x7f"), true},
+		{"empty", plain(""), true},
+		{"multibyte", plain("Kia ora \xc4\x81 \xe2\x82\xac \xf0\x9f\x98\x80"), true},
+		{"zero padding", plain("hi\x00\x00\x00"), true},
+		{"extended attempt", plain("hi\x00\x04\x00"), true},
+		{"attempt 254", plain("hi\x00\xfe"), true},
+		{"firmware lets overlong through", plain("\xe0\x80\x80"), true},
+		{"firmware lets surrogates through", plain("\xed\xa0\x80"), true},
+		{"signed author is not text", signed("\x01\x00\xff\x02post"), true},
+
+		{"escape", plain("a\x1b[2J"), false},
+		{"below space", plain("a\x1f"), false},
+		{"stray continuation", plain("a\x80"), false},
+		{"overlong two byte lead", plain("\xc1\x81"), false},
+		{"lead past f4", plain("\xf5\x80\x80\x80"), false},
+		{"truncated rune", plain("a\xe2\x82"), false},
+		{"rune cut by NUL", plain("a\xe2\x82\x00"), false},
+		{"attempt 3", plain("hi\x00\x03"), false},
+		{"attempt 255", plain("hi\x00\xff"), false},
+		{"text after padding", plain("hi\x00\x00\x04"), false},
+		{"text after attempt", plain("hi\x00\x04\x04"), false},
+		{"signed bad text", signed("abcd\x01"), false},
+		{"signed without author", signed("abc"), false},
+		{"short", []byte{1, 2, 3, 4}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ValidTextPlaintext(tc.data); got != tc.want {
+				t.Fatalf("ValidTextPlaintext(% x) = %v, want %v", tc.data, got, tc.want)
+			}
+			if _, err := ParseTextPlaintext(tc.data); (err == nil) != tc.want {
+				t.Fatalf("ParseTextPlaintext err = %v, want ok=%v", err, tc.want)
+			}
+		})
+	}
+	if _, err := ParseTextPlaintext(plain("\x01")); !errors.Is(err, ErrInvalidText) {
+		t.Errorf("control character: err = %v, want ErrInvalidText", err)
+	}
+	if _, err := ParseTextPlaintext(signed("abc")); !errors.Is(err, ErrTooShort) || errors.Is(err, ErrInvalidText) {
+		t.Errorf("short signed text: err = %v, want only ErrTooShort", err)
 	}
 }

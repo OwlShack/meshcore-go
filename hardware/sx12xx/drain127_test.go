@@ -154,3 +154,26 @@ func TestSX127xTransmitDrainsAPendingPacketFirst(t *testing.T) {
 		t.Error("receiver was not re-armed after the transmission")
 	}
 }
+
+func TestSX127xHeaderCRCCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		hop             byte
+		crcOn, implicit bool
+		want            int
+	}{
+		{"header has a CRC", 0x40, true, false, 1},
+		{"header has none", 0, true, false, 0},
+		{"implicit header", 0, true, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			regs := &fakeRegs{regs: map[byte]byte{regIrqFlags: lrIrqRxDone, regRxNbBytes: 1, regHopChannel: tc.hop}, fifo: []byte{1}}
+			d := newTestSX127x(regs, 4)
+			d.crcOn, d.implicitHeader = tc.crcOn, tc.implicit
+			d.drainPending()
+			if len(d.packets) != tc.want {
+				t.Errorf("delivered %d packets, want %d", len(d.packets), tc.want)
+			}
+		})
+	}
+}

@@ -464,7 +464,7 @@ func (d *SX126x) drainPending() {
 	}
 	_ = d.clearIrqStatus(IRQAll)
 	d.rxLed.blink()
-	if irq&(IRQCRCErr|IRQHeaderErr) != 0 {
+	if irq&(IRQCRCErr|IRQHeaderErr) != 0 || d.headerSaysNoCRC() {
 		d.nCRCErr.Add(1)
 		return
 	}
@@ -599,7 +599,7 @@ func (d *SX126x) Receive(timeout time.Duration) (*Packet, error) {
 	if irq&IRQTimeout != 0 {
 		return nil, fmt.Errorf("sx126x: receive: %w", ErrTimeout)
 	}
-	if irq&IRQCRCErr != 0 {
+	if irq&IRQCRCErr != 0 || irq&IRQHeaderErr == 0 && d.headerSaysNoCRC() {
 		return nil, fmt.Errorf("sx126x: receive: %w", ErrCRC)
 	}
 	if irq&IRQHeaderErr != 0 {
@@ -636,6 +636,16 @@ func (d *SX126x) armRx() error {
 	dio := uint16(IRQRxDone | IRQTimeout | IRQCRCErr | IRQHeaderErr)
 	mask := dio | IRQPreambleDetected | IRQSyncWordValid | IRQHeaderValid
 	return d.setDioIrqParams(mask, dio, 0, 0)
+}
+
+// headerSaysNoCRC reports a packet whose header announces no CRC while we expect one, so nothing checked its payload.
+// Holds d.mu.
+func (d *SX126x) headerSaysNoCRC() bool {
+	if !d.crcOn || !d.explicitHeader {
+		return false
+	}
+	v, err := d.readRegister(regRxHeaderCRC, 1)
+	return err == nil && v[0]&0x10 == 0
 }
 
 // readPacket reads the last received frame and its link metrics. Caller holds
@@ -705,7 +715,7 @@ func (d *SX126x) ReceiveContinuous() (<-chan Packet, error) {
 			}
 			_ = d.clearIrqStatus(IRQAll)
 			d.rxLed.blink()
-			if irq&(IRQCRCErr|IRQHeaderErr) != 0 {
+			if irq&(IRQCRCErr|IRQHeaderErr) != 0 || d.headerSaysNoCRC() {
 				d.nCRCErr.Add(1)
 				d.mu.Unlock()
 				continue
