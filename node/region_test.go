@@ -290,6 +290,14 @@ func TestFindFloodMatch_TransportCodeZeroIsWildcard(t *testing.T) {
 	pkt := makeTransportFloodPacket(testRegion("unknown"), []byte{0x01})
 	pkt.TransportCode1 = 0
 
+	if got := rm.FindFloodMatch(pkt); got != nil {
+		t.Fatalf("FindFloodMatch() = %v while the wildcard denies floods, want nil", got)
+	}
+	if got := rm.ReplyScope(pkt); got == nil || got.Name != rm.Default().Name {
+		t.Errorf("ReplyScope() = %v while the wildcard denies floods, want the default", got)
+	}
+
+	rm.SetWildcardFlags(0)
 	if got := rm.FindFloodMatch(pkt); !rm.IsWildcard(got) {
 		t.Fatalf("FindFloodMatch() = %v, want the wildcard", got)
 	}

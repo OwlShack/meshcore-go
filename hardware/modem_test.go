@@ -1528,3 +1528,127 @@ func TestRequest_FailedSendHoldsNoPosition(t *testing.T) {
 		t.Fatalf("SetTxPowerWait after failed sends = %v", err)
 	}
 }
+
+func TestV2Requests_EncodeAndDecode(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		sent  []byte
+		reply []byte
+		call  func(*KissModem, context.Context) (any, error)
+		want  any
+	}{
+		{"Capabilities", []byte{0x1B}, []byte{0x9B, 0x0B, 0, 0, 0},
+			func(m *KissModem, ctx context.Context) (any, error) { return m.Capabilities(ctx) },
+			HW_CAP_AGC_RESET | HW_CAP_FEM_RX_GAIN | HW_CAP_RX_BOOSTED_GAIN},
+		{"SetAGCResetInterval", []byte{0x1C, 0xFB, 0x03}, []byte{0x9D, 0xF8, 0x03},
+			func(m *KissModem, ctx context.Context) (any, error) {
+				return m.SetAGCResetInterval(ctx, 1019*time.Second)
+			}, 1016 * time.Second},
+		{"AGCResetInterval", []byte{0x1D}, []byte{0x9D, 32, 0},
+			func(m *KissModem, ctx context.Context) (any, error) { return m.AGCResetInterval(ctx) }, 32 * time.Second},
+		{"SetFEMState", []byte{0x1E, 0x03, 0x01}, []byte{0x9F, 0x03, 0x01},
+			func(m *KissModem, ctx context.Context) (any, error) {
+				return m.SetFEMState(ctx, HW_FEM_RX_GAIN|HW_FEM_TX_GAIN, HW_FEM_RX_GAIN)
+			}, FEMState{Supported: 3, Enabled: 1}},
+		{"FEMState", []byte{0x1F}, []byte{0x9F, 0x02, 0x02},
+			func(m *KissModem, ctx context.Context) (any, error) { return m.FEMState(ctx) }, FEMState{Supported: 2, Enabled: 2}},
+		{"SetRxBoostedGain", []byte{0x20, 1}, []byte{0xA1, 0},
+			func(m *KissModem, ctx context.Context) (any, error) { return m.SetRxBoostedGain(ctx, true) }, false},
+		{"RxBoostedGain", []byte{0x21}, []byte{0xA1, 1},
+			func(m *KissModem, ctx context.Context) (any, error) { return m.RxBoostedGain(ctx) }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, mt := connectedModem(t)
+			replyOnSend(mt, makeHwRespFrame(tc.reply[0], tc.reply[1:]...))
+			got, err := tc.call(m, shortCtx(t))
+			if err != nil || got != tc.want {
+				t.Fatalf("got %v, %v; want %v", got, err, tc.want)
+			}
+			if sent := lastSent(t, mt).Data; !bytes.Equal(sent, tc.sent) {
+				t.Errorf("sent % X, want % X", sent, tc.sent)
+			}
+			replyOnSend(mt, makeHwRespFrame(tc.reply[0]))
+			if _, err := tc.call(m, shortCtx(t)); err == nil {
+				t.Error("an empty reply was accepted")
+			}
+		})
+	}
+}
+
+func TestV2Requests_Errors(t *testing.T) {
+	m, mt := connectedModem(t)
+	replyOnSend(mt, makeHwRespFrame(HW_RESP_ERROR, HW_ERR_UNKNOWN_CMD))
+	if c, err := m.Capabilities(shortCtx(t)); c != 0 || err != nil {
+		t.Errorf("Capabilities on old firmware = %v, %v; want none", c, err)
+	}
+	if _, err := m.RxBoostedGain(shortCtx(t)); !errors.Is(err, ErrHwUnknownCommand) {
+		t.Errorf("RxBoostedGain on old firmware = %v, want ErrHwUnknownCommand", err)
+	}
+	replyOnSend(mt, makeHwRespFrame(HW_RESP_ERROR, HW_ERR_UNSUPPORTED))
+	if _, err := m.SetFEMState(shortCtx(t), HW_FEM_TX_GAIN, 0); !errors.Is(err, ErrHwUnsupported) || !errors.Is(err, ErrHwRequestFailed) {
+		t.Errorf("SetFEMState = %v, want ErrHwUnsupported", err)
+	}
+	before := len(mt.sentFrames())
+	for _, d := range []time.Duration{-time.Second, 1021 * time.Second} {
+		if _, err := m.SetAGCResetInterval(shortCtx(t), d); err == nil {
+			t.Errorf("SetAGCResetInterval(%v) accepted", d)
+		}
+	}
+	if n := len(mt.sentFrames()); n != before {
+		t.Errorf("a refused interval was sent")
+	}
+}
+
+func TestV2Requests_BusyIsAnAnswerAndLeavesTheNextRequestInStep(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		m, mt := connectedModem(t)
+		replyOnSend(mt, makeHwRespFrame(HW_RESP_ERROR, HW_ERR_TX_BUSY))
+		if _, err := m.SetRxBoostedGain(shortCtx(t), true); !errors.Is(err, ErrHwTxBusy) {
+			t.Fatalf("SetRxBoostedGain = %v, want ErrHwTxBusy", err)
+		}
+		if late { // the busy error was about something else and the real answer follows
+			mt.injectFrame(makeHwRespFrame(HwResp(HW_CMD_GET_RX_BOOSTED_GAIN), 1))
+		}
+		replyOnSend(mt, makeHwRespFrame(HW_RESP_OK))
+		if err := m.SetTxPowerWait(shortCtx(t), 10); err != nil {
+			t.Errorf("late=%v: next request = %v, want its OK", late, err)
+		}
+	}
+}
+
+// The firmware holds a FEM change until TX_DONE while it goes on answering other commands.
+func TestV2Requests_HeldFEMReplyArrivesOutOfOrder(t *testing.T) {
+	m, mt := connectedModem(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := m.SetFEMState(ctx, HW_FEM_RX_GAIN, HW_FEM_RX_GAIN); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("SetFEMState = %v, want DeadlineExceeded", err)
+	}
+	fem := makeHwRespFrame(HwResp(HW_CMD_GET_FEM_STATE), 1, 1)
+	replyOnSend(mt, makeHwRespFrame(HW_RESP_OK), fem)
+	for i := range 3 {
+		if err := m.SetTxPowerWait(shortCtx(t), 10); err != nil {
+			t.Fatalf("request %d after a held FEM reply = %v", i, err)
+		}
+		replyOnSend(mt, makeHwRespFrame(HW_RESP_OK))
+	}
+}
+
+func TestV2Requests_UnsupportedIsAdoptedAheadOfAnEarlierOK(t *testing.T) {
+	m, mt := connectedModem(t)
+	if err := m.SetTxPower(10); err != nil { // its OK arrives after the refusal
+		t.Fatal(err)
+	}
+	replyOnSend(mt, makeHwRespFrame(HW_RESP_ERROR, HW_ERR_UNSUPPORTED), makeHwRespFrame(HW_RESP_OK))
+	if _, err := m.SetFEMState(shortCtx(t), HW_FEM_TX_GAIN, 0); !errors.Is(err, ErrHwUnsupported) {
+		t.Fatalf("SetFEMState = %v, want ErrHwUnsupported", err)
+	}
+}
+
+func TestV2Requests_AStrayBusyDoesNotFailAQuery(t *testing.T) {
+	m, mt := connectedModem(t)
+	replyOnSend(mt, makeHwRespFrame(HW_RESP_ERROR, HW_ERR_TX_BUSY), makeHwRespFrame(HwResp(HW_CMD_GET_CAPABILITIES), 1, 0, 0, 0))
+	if c, err := m.Capabilities(shortCtx(t)); c != HW_CAP_AGC_RESET || err != nil {
+		t.Fatalf("Capabilities = %v, %v; want the reply after the busy error", c, err)
+	}
+}

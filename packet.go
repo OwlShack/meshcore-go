@@ -20,6 +20,7 @@ type Packet struct {
 	HasSignalInfo bool
 
 	noRetransmit bool
+	local        bool
 }
 
 // MarkDoNotRetransmit flags this packet as consumed by this node, suppressing relay.
@@ -27,6 +28,12 @@ func (p *Packet) MarkDoNotRetransmit() { p.noRetransmit = true }
 
 // IsMarkedDoNotRetransmit reports whether MarkDoNotRetransmit was called on this packet.
 func (p *Packet) IsMarkedDoNotRetransmit() bool { return p.noRetransmit }
+
+// MarkLocal flags this packet as handed over by a node on the same radio rather than received over the air.
+func (p *Packet) MarkLocal() { p.local = true }
+
+// IsLocal reports whether MarkLocal was called on this packet.
+func (p *Packet) IsLocal() bool { return p.local }
 
 // SNRFromWire converts an on-wire SNR byte (quarter-dB units) to real decibels.
 func SNRFromWire(b int8) float32 { return float32(b) / 4 }

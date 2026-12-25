@@ -580,9 +580,9 @@ func TestDeviceInfoToBytesCapsMaxContacts(t *testing.T) {
 }
 
 func TestFirmwareConstants(t *testing.T) {
-	if FirmwareVerCode != 14 || FirmwareVersion != "v1.18.0" || MaxChannelDataLen != 167 || MaxSignDataLen != 8192 ||
+	if FirmwareVerCode != 14 || FirmwareVersion != "v1.19.0" || MaxChannelDataLen != 167 || MaxSignDataLen != 8192 ||
 		DefaultTCPPort != 5000 || DefaultBaudRate != 115200 || TelemModeAllowAll != 2 || AdvertLocShare != 1 {
-		t.Fatal("constants drifted from firmware 1.18.0")
+		t.Fatal("constants drifted from firmware 1.19.0")
 	}
 }
 

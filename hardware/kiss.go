@@ -61,6 +61,15 @@ const (
 	HW_CMD_SET_SIGNAL_REPORT = 0x19
 	HW_CMD_GET_SIGNAL_REPORT = 0x1A
 
+	// Protocol version 2 commands; older firmware answers HW_ERR_UNKNOWN_CMD.
+	HW_CMD_GET_CAPABILITIES       = 0x1B
+	HW_CMD_SET_AGC_RESET_INTERVAL = 0x1C
+	HW_CMD_GET_AGC_RESET_INTERVAL = 0x1D
+	HW_CMD_SET_FEM_STATE          = 0x1E
+	HW_CMD_GET_FEM_STATE          = 0x1F
+	HW_CMD_SET_RX_BOOSTED_GAIN    = 0x20
+	HW_CMD_GET_RX_BOOSTED_GAIN    = 0x21
+
 	// Hardware Response Codes (command | 0x80)
 	HW_RESP_OK      = 0xF0
 	HW_RESP_ERROR   = 0xF1
@@ -74,8 +83,9 @@ const (
 	HW_ERR_UNKNOWN_CMD    = 0x05
 	HW_ERR_ENCRYPT_FAILED = 0x06
 	HW_ERR_TX_BUSY        = 0x07
+	HW_ERR_UNSUPPORTED    = 0x08
 
-	KISS_FIRMWARE_VERSION = 1
+	KISS_FIRMWARE_VERSION = 2
 )
 
 var (
@@ -309,14 +319,24 @@ func ExtractFrames(stream []byte) ([]*KissFrame, []byte, []error) {
 	return frames, stream[len(stream)-1:], errs
 }
 
+var (
+	// ErrHwUnknownCommand is firmware too old to know the command.
+	ErrHwUnknownCommand = errors.New("unknown command")
+	// ErrHwTxBusy is a modem transmitting, or with its output queue full.
+	ErrHwTxBusy = errors.New("tx busy")
+	// ErrHwUnsupported is a command the firmware knows but its board cannot do.
+	ErrHwUnsupported = errors.New("command not supported by this board")
+)
+
 var hwErrors = map[byte]error{
 	HW_ERR_INVALID_LENGTH: errors.New("invalid length"),
 	HW_ERR_INVALID_PARAM:  errors.New("invalid parameter"),
 	HW_ERR_NO_CALLBACK:    errors.New("not supported by this board"),
 	HW_ERR_MAC_FAILED:     errors.New("MAC verification failed"),
-	HW_ERR_UNKNOWN_CMD:    errors.New("unknown command"),
+	HW_ERR_UNKNOWN_CMD:    ErrHwUnknownCommand,
 	HW_ERR_ENCRYPT_FAILED: errors.New("encrypt failed"),
-	HW_ERR_TX_BUSY:        errors.New("tx busy"),
+	HW_ERR_TX_BUSY:        ErrHwTxBusy,
+	HW_ERR_UNSUPPORTED:    ErrHwUnsupported,
 }
 
 func HwErrorFor(code byte) error {

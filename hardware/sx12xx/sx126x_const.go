@@ -61,6 +61,7 @@ const (
 	regRTCControl             = 0x0902 // RX-timeout workaround
 	regXTATrim                = 0x0911 // crystal trim A
 	regXTBTrim                = 0x0912 // crystal trim B
+	regRxHeaderCRC            = 0x076B // bit 4: received LoRa header announces a CRC
 	regEventMask              = 0x0944 // OR 0x02 RX-timeout workaround
 )
 
