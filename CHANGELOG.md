@@ -12,9 +12,9 @@ tests, CI and tooling get no entry, however big the PR, and nothing lists what i
 `### Added`, `### Changed` and `### Fixed`, plus `### Upgrading` when users must change their
 code. `scripts/prepare-release.sh` renames the section for the release.
 
-## Unreleased
+## v1.12.0 - 2026-12-25
 
-Synced to MeshCore firmware v1.19.0.
+Baseline `v1.11.0`. Synced to MeshCore firmware v1.19.0: KISS modem gain and AGC settings, text checks that match the firmware, and nodes on one radio that can hear each other.
 
 ### Added
 
