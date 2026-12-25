@@ -11,6 +11,7 @@ type txEntry struct {
 	priority    uint8
 	scheduledAt time.Time
 	seq         uint64
+	sent        func() // called on the TX goroutine once the modem has sent data; may be nil
 }
 
 // txQueue is a bounded priority queue for outbound packets, FIFO within a priority level.
@@ -28,15 +29,15 @@ func newTxQueue(size int) *txQueue {
 }
 
 func (q *txQueue) add(data []byte, priority uint8, scheduledAt time.Time) bool {
+	return q.push(txEntry{data: data, priority: priority, scheduledAt: scheduledAt})
+}
+
+func (q *txQueue) push(e txEntry) bool {
 	if len(q.entries) >= q.max {
 		return false
 	}
-	q.entries = append(q.entries, txEntry{
-		data:        data,
-		priority:    priority,
-		scheduledAt: scheduledAt,
-		seq:         q.nextSeq,
-	})
+	e.seq = q.nextSeq
+	q.entries = append(q.entries, e)
 	q.nextSeq++
 	return true
 }

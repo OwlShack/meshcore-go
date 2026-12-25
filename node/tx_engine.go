@@ -141,9 +141,14 @@ func newTxEngine(sendFn func([]byte) error, done chan struct{}, opts ...txEngine
 }
 
 func (e *txEngine) enqueue(data []byte, priority uint8, delay time.Duration) bool {
+	return e.enqueueNotify(data, priority, delay, nil)
+}
+
+// enqueueNotify is enqueue with sent called once the modem has sent the packet, and never if it does not.
+func (e *txEngine) enqueueNotify(data []byte, priority uint8, delay time.Duration, sent func()) bool {
 	e.mu.Lock()
 	stopped := e.stopped
-	ok := stopped || e.queue.add(data, priority, time.Now().Add(delay))
+	ok := stopped || e.queue.push(txEntry{data: data, priority: priority, scheduledAt: time.Now().Add(delay), sent: sent})
 	e.mu.Unlock()
 	switch {
 	case stopped:
@@ -260,7 +265,7 @@ func (e *txEngine) drain() {
 			e.failedInARow.Add(1)
 			if e.retryable != nil && e.retryable(err) {
 				e.mu.Lock()
-				ok := e.queue.add(popped.data, popped.priority, time.Now().Add(txBusyBackoff))
+				ok := e.queue.push(txEntry{data: popped.data, priority: popped.priority, scheduledAt: time.Now().Add(txBusyBackoff), sent: popped.sent})
 				e.mu.Unlock()
 				if ok {
 					e.statBusyRequeued.Add(1)
@@ -300,6 +305,9 @@ func (e *txEngine) drain() {
 				e.nextTxTime = time.Now().Add(delay)
 			}
 			e.mu.Unlock()
+		}
+		if popped.sent != nil {
+			popped.sent()
 		}
 		e.report(popped.data, nil)
 	}

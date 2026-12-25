@@ -474,3 +474,18 @@ func TestParseTextPlaintextAndAck(t *testing.T) {
 		t.Fatalf("short err = %v", err)
 	}
 }
+
+func TestSubscribe_GPSDeltaIsMetres(t *testing.T) {
+	req := SubscribeRequest{PushTag: 1, TimeoutSecs: 60, MinDeltas: []LPPDataValue{
+		{Channel: 1, Type: LPPGPS, Value: 50},
+		{Channel: 2, Type: LPPPresence, Value: 1},
+	}}
+	wire := mustHex(t, "08"+"01000000"+"3c00"+"00"+"0e"+"0188"+"0000c350"+"0000000000"+"026601")
+	got, err := BuildSubscribeRequest(req)
+	if err != nil || !bytes.Equal(got, wire) {
+		t.Fatalf("built %x, %v\nwant %x", got, err, wire)
+	}
+	if back, err := ParseSubscribeRequest(wire); err != nil || !reflect.DeepEqual(back, req) {
+		t.Fatalf("parsed %+v, %v", back, err)
+	}
+}

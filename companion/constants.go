@@ -8,7 +8,7 @@ const SupportedProtocolVersion = 3
 // FirmwareVerCode and FirmwareVersion name the companion firmware release this package matches.
 const (
 	FirmwareVerCode = 14
-	FirmwareVersion = "v1.18.0"
+	FirmwareVersion = "v1.19.0"
 )
 
 // Default TCP port and serial baud rate of a companion.
