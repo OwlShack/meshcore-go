@@ -491,7 +491,7 @@ func (d *SX126x) enqueue(pkt Packet) {
 	}
 	select {
 	case d.packets <- pkt:
-	default:
+	default: // unreachable while enqueue is the only sender and holds d.mu
 		d.dropped.Add(1)
 	}
 }
